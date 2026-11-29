@@ -1,3 +1,4 @@
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "freertos/FreeRTOS.h"
@@ -5,6 +6,7 @@
 #include "esp_log.h"
 #include "driver/i2s_std.h"
 #include "ble_lib.h"
+#include "touch_button.h"
 
 static const char *TAG = "mic_db";
 
@@ -42,12 +44,24 @@ static esp_err_t i2s_init(void)
         },
     };
 
-    err = i2s_channel_init_std_mode(i2s_rx_handle, &std_cfg);
+    /* The channel stays disabled until the touch button turns streaming on. */
+    return i2s_channel_init_std_mode(i2s_rx_handle, &std_cfg);
+}
+
+/* Turns microphone capture and Bluetooth on or off together. */
+static bool set_streaming(bool on)
+{
+    esp_err_t err = on ? i2s_channel_enable(i2s_rx_handle)
+                       : i2s_channel_disable(i2s_rx_handle);
     if (err != ESP_OK) {
-        return err;
+        ESP_LOGE(TAG, "I2S %s failed (%s)", on ? "enable" : "disable",
+                 esp_err_to_name(err));
+        return !on;   /* State did not change */
     }
 
-    return i2s_channel_enable(i2s_rx_handle);
+    bluetooth_set_enabled(on);
+    ESP_LOGI(TAG, "Streaming %s", on ? "ON" : "OFF");
+    return on;
 }
 
 static esp_err_t read_window(void)
@@ -93,10 +107,27 @@ void app_main(void)
         return;
     }
 
-    ESP_LOGI(TAG, "Streaming I2S audio frames to the visualization app");
+    err = touch_button_init(xTaskGetCurrentTaskHandle());
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Touch button init failed (%s)", esp_err_to_name(err));
+        return;
+    }
 
+    ESP_LOGI(TAG, "Ready: touch the button to start streaming audio");
+
+    bool streaming = false;
     uint16_t frame_id = 0;
     while (1) {
+        /* While off, sleep until a touch; while on, just check for one. */
+        uint32_t presses =
+            ulTaskNotifyTake(pdTRUE, streaming ? 0 : portMAX_DELAY);
+        if (presses % 2 == 1) {
+            streaming = set_streaming(!streaming);
+        }
+        if (!streaming) {
+            continue;
+        }
+
         err = read_window();
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "I2S read failed (%s)", esp_err_to_name(err));

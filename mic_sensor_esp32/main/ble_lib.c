@@ -40,6 +40,7 @@ static uint16_t errors_handle;
 static volatile uint16_t conn_handle = BLE_HS_CONN_HANDLE_NONE;
 static volatile bool level_notify_on;
 static volatile bool errors_notify_on;
+static volatile bool ble_enabled;        /* Toggled by the touch button */
 static uint8_t own_addr_type;
 
 static uint8_t audio_payload[253];
@@ -99,7 +100,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
 		if (event->connect.status == 0) {
 			conn_handle = event->connect.conn_handle;
 			ESP_LOGI(TAG, "Connected");
-		} else {
+		} else if (ble_enabled) {
 			start_advertising();
 		}
 		break;
@@ -109,7 +110,9 @@ static int gap_event(struct ble_gap_event *event, void *arg)
 		conn_handle = BLE_HS_CONN_HANDLE_NONE;
 		level_notify_on = false;
 		errors_notify_on = false;
-		start_advertising();
+		if (ble_enabled) {
+			start_advertising();
+		}
 		break;
 
 	case BLE_GAP_EVENT_SUBSCRIBE:
@@ -121,7 +124,9 @@ static int gap_event(struct ble_gap_event *event, void *arg)
 		break;
 
 	case BLE_GAP_EVENT_ADV_COMPLETE:
-		start_advertising();
+		if (ble_enabled) {
+			start_advertising();
+		}
 		break;
 
 	default:
@@ -158,8 +163,12 @@ static void start_advertising(void)
 static void on_sync(void)
 {
 	ble_hs_id_infer_auto(0, &own_addr_type);
-	start_advertising();
-	ESP_LOGI(TAG, "Advertising as \"%s\"", DEVICE_NAME);
+	if (ble_enabled) {
+		start_advertising();
+		ESP_LOGI(TAG, "Advertising as \"%s\"", DEVICE_NAME);
+	} else {
+		ESP_LOGI(TAG, "Bluetooth ready; waiting for the touch button");
+	}
 }
 
 static void on_reset(int reason)
@@ -210,6 +219,34 @@ int bluetooth_init(void *callbacks)
 
 	nimble_port_freertos_init(host_task);
 	return 0;
+}
+
+void bluetooth_set_enabled(bool enabled)
+{
+	ble_enabled = enabled;
+
+	if (enabled) {
+		/* If the host has not synced yet, on_sync() starts advertising. */
+		if (ble_hs_synced()) {
+			start_advertising();
+			ESP_LOGI(TAG, "Bluetooth on: advertising as \"%s\"", DEVICE_NAME);
+		}
+		return;
+	}
+
+	int rc = ble_gap_adv_stop();
+	if (rc != 0 && rc != BLE_HS_EALREADY) {
+		ESP_LOGW(TAG, "adv_stop failed (%d)", rc);
+	}
+
+	uint16_t conn = conn_handle;
+	if (conn != BLE_HS_CONN_HANDLE_NONE) {
+		rc = ble_gap_terminate(conn, BLE_ERR_REM_USER_CONN_TERM);
+		if (rc != 0 && rc != BLE_HS_ENOTCONN) {
+			ESP_LOGW(TAG, "terminate failed (%d)", rc);
+		}
+	}
+	ESP_LOGI(TAG, "Bluetooth off: not advertising, client disconnected");
 }
 
 void bluetooth_set_errors(uint32_t flags)

@@ -1,14 +1,22 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 /* Error flags reported through the Errors characteristic (bitmask) */
 #define ERR_AUDIO_READ (1u << 0)
 
 /*
- * Starts NimBLE and advertises as "MicDB". Returns 0 on success.
+ * Starts NimBLE. Advertising as "MicDB" begins only after
+ * bluetooth_set_enabled(true). Returns 0 on success.
  */
 int bluetooth_init(void *callbacks);
+
+/*
+ * true: advertise as "MicDB" so the app can connect.
+ * false: stop advertising and disconnect any connected client.
+ */
+void bluetooth_set_enabled(bool enabled);
 
 /* ORs error flags into the Errors characteristic and notifies a subscribed client. */
 void bluetooth_set_errors(uint32_t flags);

@@ -30,26 +30,9 @@ visualization app, and tools and data used during microphone testing.
 
 ## How to run
 
-### Browser app
-
-The browser app uses plain HTML, CSS, and JavaScript and has no package install
-step. From the repository root, start a local static web server:
-
-```sh
-python -m http.server 8000
-```
-
-Open <http://localhost:8000/web/> in a browser. To run the browser app's tests
-with Node.js:
-
-```sh
-node --test web/test/*.test.js
-```
-
 ### iOS app
 
-The repository currently contains the Swift source file but does not include an
-Xcode project or workspace. To run it, use a Mac with Xcode:
+The repository contains the Swift source file. To run it, use a Mac with Xcode:
 
 1. Create a new iOS App project in Xcode using SwiftUI.
 2. Add `dBDevilsApp_11-23-2026.swift` to the app target.

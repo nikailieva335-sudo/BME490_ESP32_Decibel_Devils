@@ -1808,7 +1808,7 @@ struct ExerciseScreen: View {
                 // Instructions → noise check → exercise. The exercise never appears until
                 // the check is finished (including while the mic is starting up).
                 if audio.usingESP32 && !audio.isListening {
-                    MicConnectingView(status: audio.statusText)
+                    MicConnectingView(status: audio.statusText) { audio.tryAgain() }
                 } else {
                     NoiseCheckView(progress: audio.noiseProgress)
                 }
@@ -2018,6 +2018,7 @@ struct NoiseCheckView: View {
 /// Shown until the ESP32 microphone is connected and streaming.
 struct MicConnectingView: View {
     let status: String
+    var onTryAgain: () -> Void
 
     var body: some View {
         VStack(spacing: 28) {
@@ -2035,11 +2036,16 @@ struct MicConnectingView: View {
                 .multilineTextAlignment(.center)
             ProgressView()
                 .controlSize(.large)
+            Text("Make sure the ESP32 board is powered on and close to this device.")
+                .font(.body)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Button("Try Again", action: onTryAgain)
+                .buttonStyle(BigButtonStyle(kind: .secondary, height: 60))
             Spacer()
             Spacer()
         }
         .padding(24)
-        .accessibilityElement(children: .combine)
     }
 }
 
@@ -2330,6 +2336,8 @@ nonisolated final class ESP32MicReceiver: NSObject, @unchecked Sendable {
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
     private var wantsConnection = false
+    private var scanGeneration = 0
+    private var isStreaming = false
     private var frames: [UInt16: FrameAssembly] = [:]
     private var pitchHistory: [Double] = []
     private var invalidPitchFrames = 0
@@ -2366,25 +2374,46 @@ nonisolated final class ESP32MicReceiver: NSObject, @unchecked Sendable {
         }
     }
 
+    /// Drops any current connection and starts looking again (the Try Again button).
+    func restart() {
+        queue.async {
+            self.wantsConnection = true
+            self.dropConnection()
+            self.scanIfReady()
+        }
+    }
+
     func stop() {
         queue.async {
             self.wantsConnection = false
-            self.central.stopScan()
-            if let peripheral = self.peripheral {
-                self.central.cancelPeripheralConnection(peripheral)
-            }
-            self.peripheral = nil
-            self.resetStream()
-            self.emit(.streaming(false))
+            self.dropConnection()
         }
+    }
+
+    private func dropConnection() {
+        central.stopScan()
+        if let peripheral {
+            central.cancelPeripheralConnection(peripheral)
+        }
+        peripheral = nil
+        resetStream()
+        emit(.streaming(false))
     }
 
     private func scanIfReady() {
         guard wantsConnection, central.state == .poweredOn, peripheral == nil else { return }
+        scanGeneration += 1
+        let generation = scanGeneration
         emit(.status("Looking for \(peripheralName)..."))
-        central.scanForPeripherals(withServices: nil, options: [
+        central.scanForPeripherals(withServices: [serviceUUID], options: [
             CBCentralManagerScanOptionAllowDuplicatesKey: false
         ])
+        // If nothing was found, restart the scan (iOS can stop reporting a nearby device).
+        queue.asyncAfter(deadline: .now() + 6) {
+            guard generation == self.scanGeneration, self.peripheral == nil else { return }
+            self.central.stopScan()
+            self.scanIfReady()
+        }
     }
 
     private func retryScan() {
@@ -2395,6 +2424,7 @@ nonisolated final class ESP32MicReceiver: NSObject, @unchecked Sendable {
         frames.removeAll()
         pitchHistory.removeAll()
         invalidPitchFrames = 0
+        isStreaming = false
     }
 
     private func handleAudioPacket(_ data: Data) {
@@ -2496,8 +2526,9 @@ nonisolated final class ESP32MicReceiver: NSObject, @unchecked Sendable {
             weightedPower += (real * real + imaginary * imaginary) * bandPowerGain[bin]
         }
 
-        let windowPower = windowed.reduce(0.0) { $0 + $1 * $1 }
-        let meanSquare = windowPower > 0 ? weightedPower / (Double(count) * windowPower) : 0
+        // Hann window mean-square value; converts windowed spectral power back to signal mean-square.
+        let hannMeanSquare = 0.375
+        let meanSquare = weightedPower / (Double(count) * Double(count) * hannMeanSquare)
         let rms = sqrt(max(meanSquare, 0))
         let fullScaleSineRMS = 32_768.0 / sqrt(2.0)
         let dbfs = 20.0 * log10(max(rms, 1.0) / fullScaleSineRMS)
@@ -2610,6 +2641,11 @@ nonisolated final class ESP32MicReceiver: NSObject, @unchecked Sendable {
             emit(.status("Bluetooth is resetting..."))
         case .unknown:
             emit(.status("Starting Bluetooth..."))
+            // Stays "unknown" while the Bluetooth permission prompt is open; warn if it never clears.
+            queue.asyncAfter(deadline: .now() + 5) {
+                guard self.central.state == .unknown, self.wantsConnection else { return }
+                self.emit(.status("Bluetooth isn't responding. Allow Bluetooth in Settings, then press Try Again."))
+            }
         @unknown default:
             emit(.status("Bluetooth isn't available."))
         }
@@ -2633,7 +2669,8 @@ extension ESP32MicReceiver: CBCentralManagerDelegate {
         advertisementData: [String: Any],
         rssi RSSI: NSNumber
     ) {
-        guard self.peripheral == nil, peripheral.name == peripheralName else { return }
+        // The scan is already filtered to the audio service UUID, so any match is the ESP32.
+        guard self.peripheral == nil else { return }
         central.stopScan()
         self.peripheral = peripheral
         peripheral.delegate = self
@@ -2644,6 +2681,11 @@ extension ESP32MicReceiver: CBCentralManagerDelegate {
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         emit(.status("Connected; finding the audio service..."))
         peripheral.discoverServices([serviceUUID])
+        // If audio hasn't started after a while, drop this connection and look again.
+        queue.asyncAfter(deadline: .now() + 10) {
+            guard peripheral === self.peripheral, !self.isStreaming else { return }
+            self.central.cancelPeripheralConnection(peripheral)
+        }
     }
 
     func centralManager(
@@ -2711,6 +2753,7 @@ extension ESP32MicReceiver: CBPeripheralDelegate {
             central.cancelPeripheralConnection(peripheral)
             return
         }
+        isStreaming = true
         emit(.status("Streaming from \(peripheralName)."))
         emit(.streaming(true))
     }
@@ -2942,6 +2985,15 @@ final class AudioMonitor {
         dbfs = -100
         db = 0
         pitch = 0
+    }
+
+    /// Starts the ESP32 connection over again (the Try Again button).
+    func tryAgain() {
+        if let receiver {
+            receiver.restart()
+        } else {
+            startESP32()
+        }
     }
 
     private func handle(_ event: MicEvent) {

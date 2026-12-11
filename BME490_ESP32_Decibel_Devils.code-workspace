@@ -1,0 +1,12 @@
+{
+	"folders": [
+		{
+			"path": "."
+		},
+		{
+			"name": "mic_sensor_esp32",
+			"path": "mic_sensor_esp32"
+		}
+	],
+	"settings": {}
+}

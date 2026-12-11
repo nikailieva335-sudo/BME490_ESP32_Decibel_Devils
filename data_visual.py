@@ -237,7 +237,6 @@ async def ble_task():
         print(status["text"])
         await asyncio.sleep(1)
 
-
 def update(_):
     now = time.monotonic()
     with readings_lock:
@@ -259,7 +258,6 @@ def update(_):
     level_unit = "dBA" if SPL_CALIBRATION_OFFSET_DB is not None else "dBFS(A)"
     ax_db.set_title(f"{db:.1f} {level_unit}")
     ax_freq.set_title(f"{frequency:.0f} Hz")
-
 
 def main():
     global ax_db, ax_freq, db_line, freq_line

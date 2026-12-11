@@ -40,6 +40,7 @@ static uint16_t errors_handle;
 static volatile uint16_t conn_handle = BLE_HS_CONN_HANDLE_NONE;
 static volatile bool level_notify_on;
 static volatile bool errors_notify_on;
+static volatile bool audio_enabled;
 static uint8_t own_addr_type;
 
 static uint8_t audio_payload[253];
@@ -138,6 +139,9 @@ static void start_advertising(void)
 	fields.name = (uint8_t *)DEVICE_NAME;
 	fields.name_len = strlen(DEVICE_NAME);
 	fields.name_is_complete = 1;
+	fields.uuids128 = &svc_uuid;
+	fields.num_uuids128 = 1;
+	fields.uuids128_is_complete = 1;
 
 	int rc = ble_gap_adv_set_fields(&fields);
 	if (rc != 0) {
@@ -212,6 +216,11 @@ int bluetooth_init(void *callbacks)
 	return 0;
 }
 
+void bluetooth_set_enabled(bool enabled)
+{
+	audio_enabled = enabled;
+}
+
 void bluetooth_set_errors(uint32_t flags)
 {
 	error_flags |= flags;
@@ -228,7 +237,8 @@ void bluetooth_set_errors(uint32_t flags)
 int bluetooth_send_audio_frame(uint16_t frame_id, uint16_t sample_rate_hz,
 			       const int16_t *samples, uint16_t sample_count)
 {
-	if (conn_handle == BLE_HS_CONN_HANDLE_NONE || !level_notify_on) {
+	if (!audio_enabled || conn_handle == BLE_HS_CONN_HANDLE_NONE ||
+	    !level_notify_on) {
 		return 0;
 	}
 

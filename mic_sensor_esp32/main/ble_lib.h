@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 /* Error flags reported through the Errors characteristic (bitmask) */
@@ -9,6 +10,9 @@
  * Starts NimBLE and advertises as "MicDB". Returns 0 on success.
  */
 int bluetooth_init(void *callbacks);
+
+/* Enables or disables audio notifications without changing the BLE connection. */
+void bluetooth_set_enabled(bool enabled);
 
 /* ORs error flags into the Errors characteristic and notifies a subscribed client. */
 void bluetooth_set_errors(uint32_t flags);
